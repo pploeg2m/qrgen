@@ -88,6 +88,7 @@
   <button id="saveCfg" title="Save all settings as JSON">Save settings</button>
   <button id="loadCfg" title="Load settings from JSON">Load settings</button>
   <input type="file" id="cfgFile" accept="application/json,.json" hidden>
+  <button id="saveDir" title="Writes the two PDFs and template_designer_settings.json into one folder you choose: the paper folder scan2e2x takes (init-batch --paper)">Save paper to folder</button>
   <button class="pri" id="dlFront"></button>
   <button class="pri" id="dlBack"></button>
 </header>
@@ -137,6 +138,7 @@ const BASE14 = ['Helvetica', 'Helvetica-Bold', 'Helvetica-Oblique', 'Helvetica-B
 function barDefaults(side) {
   return {
     on: false, tasks: 7, fmt: '{n})', label1: 'Aufgabe', label2: 'Teil',
+    nr: false, nrLabel: 'NR',      // one more circle after the tasks: "this page is not graded"
     hint: side === 'front' ? '<- ankreuzen (X)' : '',
     text: side === 'front'
       ? 'links: a), b), … , am Ende *jeder* Teil-Antwort: Schlussstrich ziehen (links bis rechts) |--------|'
@@ -326,14 +328,15 @@ function buildOps(side) {
     const y1 = base(G.top, b.labelSize), x0 = G.L + numOr(b.contentX, 30);
     ops.push({ t: 'text', x: G.L + numOr(b.labelInset, 2.5), y: y1, size: b.labelSize, runs: runs(b.label1, 'B') });
     const n = Math.max(0, Math.round(numOr(b.tasks, 0))), r = numOr(b.circleR, 1.4), pitch = numOr(b.pitch, 15);
-    for (let i = 0; i < n; i++) {
+    const slots = n + (b.nr ? 1 : 0);        // the "not graded" circle takes the place after the last task
+    for (let i = 0; i < slots; i++) {
       const cx = x0 + r + i * pitch;
       ops.push({ t: 'circle', cx, cy: y1 - 0.5 * b.labelSize * PT, r, sw: numOr(b.circleW, 0.2) });
-      ops.push({ t: 'text', x: cx + r + 0.7, y: y1, size: b.labelSize, runs: runs(String(b.fmt).replace('{n}', i + 1), 'B') });
+      ops.push({ t: 'text', x: cx + r + 0.7, y: y1, size: b.labelSize, runs: runs(i < n ? String(b.fmt).replace('{n}', i + 1) : String(b.nrLabel), 'B') });
     }
     let hint = String(b.hint || '').trim();
     if (hint) {
-      let hx = x0 + Math.max(0, n - 1) * pitch + 12.3;
+      let hx = x0 + Math.max(0, slots - 1) * pitch + 12.3;
       const arrow = /^(<-|←)/.test(hint);
       if (arrow) {
         hint = hint.replace(/^(<-|←)\s*/, '');
@@ -369,7 +372,9 @@ function buildOps(side) {
 /* The page as the scan pipeline needs it (scan2e2x reads this block from the
    saved settings): per side the frame, where the answer area begins (below the
    task bar's rule) and the centre of every tick circle. Millimetres from the
-   page's top-left corner, computed by geometry() like the drawing itself. */
+   page's top-left corner, computed by geometry() like the drawing itself.
+   The "not graded" circle is the circle of task 0: a page ticked there is left
+   out like the paper under a task cut line 0. It adds no task and no sheet. */
 function layoutBlock() {
   const out = { unit: 'mm', origin: 'top-left', page: [PAGE_W, PAGE_H], tasks: 0 };
   for (const side of ['front', 'back']) {
@@ -379,6 +384,7 @@ function layoutBlock() {
       const r = numOr(b.circleR, 1.4), n = Math.max(0, Math.round(numOr(b.tasks, 0)));
       for (let i = 0; i < n; i++)
         circles.push({ task: i + 1, cx: r3(G.L + numOr(b.contentX, 30) + r + i * numOr(b.pitch, 15)), cy: r3(y1 - 0.5 * b.labelSize * PT), r });
+      if (b.nr) circles.push({ task: 0, cx: r3(G.L + numOr(b.contentX, 30) + r + n * numOr(b.pitch, 15)), cy: r3(y1 - 0.5 * b.labelSize * PT), r });
       out.tasks = Math.max(out.tasks, n);
     }
     out[side] = { file: S[side].file, frame: { left: r3(G.L), right: r3(G.R), top: r3(G.top), bottom: r3(G.B) },
@@ -618,6 +624,7 @@ const LAYOUT_SPEC = [
     ['p.logo.w', 'Width (height follows)', 'num', 'mm', 0.5], ['@logo'] ] },
   { h: 'Task bar', rows: [
     ['p.bar.on', 'Show task bar', 'bool'], ['p.bar.tasks', 'Number of tasks', 'int'], ['p.bar.fmt', 'Task label ({n} = number)', 'text'],
+    ['p.bar.nr', 'Extra circle: page is not graded', 'bool'], ['p.bar.nrLabel', 'Its label', 'text'],
     ['p.bar.label1', 'First row label', 'text'], ['p.bar.hint', 'Text after the circles ("<-" draws an arrow)', 'text'],
     ['p.bar.label2', 'Second row label', 'text'], ['p.bar.text', 'Second row text (*…* = bold italic)', 'area'],
     ['p.bar.rowH', 'Row height', 'num', 'mm', 0.1], ['p.bar.textDy', 'Text shift down', 'num', 'mm', 0.1], ['p.bar.ruleH', 'Thick closing line thickness', 'num', 'mm', 0.1],
@@ -761,6 +768,8 @@ function renderPreview() {
     if (q.y < edge - 0.01 && q.x < g2.R && q.x + q.s > g2.L) warn.push(`The script's QR code (${q.s / 10} cm at --qr-y-cm ${S.cli.qr_y_cm}) overlaps the ${sd} frame by ${(edge - q.y).toFixed(1)} mm.`);
   }
   if (q.y + q.s > PAGE_H + 0.01 || q.x < 0) warn.push('The QR code leaves the page.');
+  if (S.front.bar.on && S.back.bar.on && !S.front.bar.nr !== !S.back.bar.nr)
+    warn.push(`The "not graded" circle is on the ${S.front.bar.nr ? 'front' : 'back'} only: switch it on for the ${S.front.bar.nr ? 'back' : 'front'} too (Task bar).`);
   const other = side === 'front' ? 'back' : 'front', oFree = PAGE_H - geometry(other).B;
   const matchBtn = Math.abs(oFree - (PAGE_H - G.B)) < 0.005
     ? ` <button class="mini" disabled title="Both sides already leave the same space free below the frame.">matches ${other} ✓</button>`
@@ -806,6 +815,30 @@ function onInput(e) {
   const rebuild = path === 'g.square' || path === 'cli.templatesAuto' || (path === 'cli.templates');
   if (path === 'cli.templates') { const a = document.querySelector('[data-path="cli.templatesAuto"]'); if (a) a.checked = false; refresh(false); return; }
   refresh(rebuild && type === 'bool');
+}
+const SETTINGS_FILE = 'template_designer_settings.json';
+function settingsJson() { return JSON.stringify({ ...S, layout: layoutBlock() }, null, 1); }
+/* The whole paper in one go: both PDFs and the settings (with the layout
+   block) into a folder the user picks - the folder scan2e2x takes as paper.
+   Needs the browser's folder access (Chrome, Edge); elsewhere the three
+   downloads stay the way. Files of the same name in the folder are replaced. */
+async function savePaper(btn) {
+  if (!window.showDirectoryPicker) {
+    alert('This browser cannot write into a folder (Chrome and Edge can).\nUse "Save settings" and the two PDF buttons, and move the three files into one folder.');
+    return;
+  }
+  const files = [[S.front.file, pdfFor('front')], [S.back.file, pdfFor('back')], [SETTINGS_FILE, settingsJson()]];
+  if (S.front.file === S.back.file) { alert('Front and back have the same PDF file name: change one (Page, PDF file name).'); return; }
+  let dir;
+  try { dir = await window.showDirectoryPicker({ id: 'qrgenPaper', mode: 'readwrite' }); } catch (e) { return; }      // picker closed
+  try {
+    for (const [name, data] of files) {
+      const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
+      await w.write(data); await w.close();
+    }
+  } catch (e) { alert('Not saved: ' + (e && e.message || e)); return; }
+  const was = btn.textContent;
+  btn.textContent = `Saved 3 files to “${dir.name}” ✓`; setTimeout(() => { btn.textContent = was; }, 3500);
 }
 function download(side) {
   const blob = new Blob([pdfFor(side)], { type: 'application/pdf' }), a = document.createElement('a');
@@ -853,9 +886,10 @@ document.addEventListener('click', e => {
   else if (b.id === 'copyCmd') { navigator.clipboard.writeText($('cmdText').textContent).then(() => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1200); }); }
   else if (b.id === 'saveCfg') {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify({ ...S, layout: layoutBlock() }, null, 1)], { type: 'application/json' })); a.download = 'template_designer_settings.json';
+    a.href = URL.createObjectURL(new Blob([settingsJson()], { type: 'application/json' })); a.download = SETTINGS_FILE;
     document.body.appendChild(a); a.click(); a.remove();
   } else if (b.id === 'loadCfg') $('cfgFile').click();
+  else if (b.id === 'saveDir') savePaper(b);
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'logoFile' && e.target.files[0]) loadLogo(e.target.files[0]);
