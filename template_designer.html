@@ -47,6 +47,9 @@
   #scroll { flex: 1; overflow: auto; padding: 18px; text-align: center; }
   #paper { display: inline-block; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25), 0 8px 24px rgba(0,0,0,.12); line-height: 0; }
   #paper svg { display: block; }
+  /* full-screen preview (button "Full screen" or key F): the page alone */
+  body.full aside, body.full #cmd, body.full #info { display: none; }
+  #full.on { background: var(--ink); color: #fff; }
   #cmd { border-top: 1px solid var(--line); background: #101828; color: #e4e7ec; padding: 9px 14px; }
   #cmd .top { display: flex; gap: 10px; align-items: center; margin-bottom: 5px; font-size: 12px; color: #98a2b3; }
   #cmd .top .sp { flex: 1; }
@@ -80,6 +83,7 @@
   <div class="seg" id="pageSeg"><button data-page="front">Front</button><button data-page="back">Back</button></div>
   <div class="seg" id="zoomSeg"><button data-zoom="fit">Fit</button><button data-zoom="1">100 %</button><button data-zoom="2">200 %</button></div>
   <label class="chk"><input type="checkbox" id="stamps"> show what the script stamps</label>
+  <button id="full" title="Preview alone on the whole screen (key F; Esc or F to leave)">Full screen</button>
   <span class="sp"></span>
   <button id="saveCfg" title="Save all settings as JSON">Save settings</button>
   <button id="loadCfg" title="Load settings from JSON">Load settings</button>
@@ -866,7 +870,28 @@ $('variant').addEventListener('change', e => {
 });
 $('stamps').addEventListener('change', e => { S.ui.stamps = e.target.checked; refresh(false); });
 $('allFlags').addEventListener('change', e => { S.ui.allFlags = e.target.checked; refresh(false); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.ui.sel) select(''); });
+// Full-screen preview: settings panel, info line and command line hidden, the
+// browser window on the whole screen where the browser allows it.
+function setFull(on) {
+  document.body.classList.toggle('full', on);
+  $('full').classList.toggle('on', on);
+  const fs = document.fullscreenElement;
+  if (on && !fs) { const p = document.documentElement.requestFullscreen?.(); if (p && p.catch) p.catch(() => {}); }
+  if (!on && fs) document.exitFullscreen();
+  if (S.ui.zoom === 'fit') renderPreview();
+}
+$('full').addEventListener('click', () => setFull(!document.body.classList.contains('full')));
+document.addEventListener('fullscreenchange', () => {      // Esc leaves the browser's full screen
+  if (!document.fullscreenElement && document.body.classList.contains('full')) setFull(false);
+});
+document.addEventListener('keydown', e => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '') || e.target.isContentEditable;
+  if ((e.key === 'f' || e.key === 'F') && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault(); setFull(!document.body.classList.contains('full')); return;
+  }
+  if (e.key === 'Escape' && S.ui.sel) select('');
+  else if (e.key === 'Escape' && document.body.classList.contains('full')) setFull(false);
+});
 window.addEventListener('resize', () => { if (S.ui.zoom === 'fit') renderPreview(); });
 refresh(true);
 }
