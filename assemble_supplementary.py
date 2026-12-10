@@ -20,6 +20,14 @@ The QR renderer and all cpdf helpers are shared with assemble_PDF4exam.py, which
 must sit next to this file (as must gen_qrcode_numbers.py).
 
     assemble_supplementary.py FRONT [BACK] -n N -o OUT.pdf [options]
+
+Or name no template and give --paper <template_designer_settings.json>: the two
+sides are drawn from the settings file the template designer saved (paper_pdf.py),
+as in assemble_PDF4exam.py. --paper-pages picks which designer page goes on which
+side: FB (default) = designer front + designer back, BB = the back page on both
+sides (a sheet without the name header), F or B = a one-sided sheet.
+
+    assemble_supplementary.py --paper template_designer_settings.json -n N -o OUT.pdf
 """
 import argparse
 import os
@@ -32,6 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from assemble_PDF4exam import (  # noqa: E402
     run, page_count, stamp_qr, add_text_page, add_text_cover, ensure_qr, PT_PER_CM,
 )
+import paper_pdf  # noqa: E402
 
 
 def sup_payload(args, sheet_id, side):
@@ -45,7 +54,14 @@ def sup_payload(args, sheet_id, side):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("templates", nargs="+",
+    p.add_argument("--paper", metavar="SETTINGS",
+                   help="template_designer_settings.json (or the folder holding it): "
+                        "draw the sheet from the designer's settings instead of "
+                        "naming template PDFs")
+    p.add_argument("--paper-pages", default="FB", metavar="FB|BB|FF|BF|F|B",
+                   help="with --paper: the designer page (F = its front, B = its back) "
+                        "for the sheet's first and second side (default: FB)")
+    p.add_argument("templates", nargs="*",
                    help="supplementary sheet template(s): either FRONT BACK (two "
                         "1-page PDFs, = pattern AB) or a single 1- or 2-page PDF. "
                         "The combined sheet must be 1 or 2 pages.")
@@ -108,6 +124,23 @@ def main(argv=None):
 
     if args.count < 1:
         p.error("need at least one supplementary sheet (-n >= 1)")
+    paper_dir = None
+    if args.templates and args.paper:
+        p.error("name template PDFs or give --paper, not both")
+    if not args.templates:
+        if not args.paper:
+            p.error("no templates: name the template PDF(s) or give --paper <settings file>")
+        pick = args.paper_pages.strip().upper()
+        if not (1 <= len(pick) <= 2) or set(pick) - set("FB"):
+            p.error("--paper-pages takes one or two of the letters F and B, e.g. FB or BB")
+        paper_dir = tempfile.mkdtemp(prefix="zusatz_paper_")
+        try:
+            front, back = paper_pdf.write_templates(args.paper, paper_dir)
+        except paper_pdf.PaperError as e:
+            shutil.rmtree(paper_dir, ignore_errors=True)
+            p.error(str(e))
+        args.templates = [front if ch == "F" else back for ch in pick]
+        print(f"paper: pages {pick} drawn from {paper_pdf.settings_path(args.paper)}")
     if len(args.templates) > 2:
         p.error("give at most two templates: FRONT BACK (or a single 1-/2-page PDF)")
     for t in args.templates:
@@ -171,6 +204,8 @@ def main(argv=None):
             print(f"work dir kept: {work}")
         else:
             shutil.rmtree(work, ignore_errors=True)
+        if paper_dir:
+            shutil.rmtree(paper_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

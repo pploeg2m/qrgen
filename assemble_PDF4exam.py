@@ -5,6 +5,9 @@ Pipeline:
 
   1. Take one or more lean raw PDFs, NO page numbers. In order they are the
      templates A, B, C, ... (1st positional = A, 2nd = B, ...).
+     Or name no PDF and give --paper <template_designer_settings.json>: the
+     front (A) and the back (B) are then drawn from the settings file the
+     template designer saved, exactly as the designer showed them (paper_pdf.py).
   2. Build one student booklet from those templates:
        - with --pattern ABBBBBBB: page 1 = A, then 7x B  -> 8 pages (the pattern
          IS the per-student page sequence; -x is ignored).
@@ -38,6 +41,7 @@ import tempfile
 # QR rendering is shared with the CSV generator living next to this file.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gen_qrcode_numbers import make_qr  # noqa: E402
+import paper_pdf  # noqa: E402
 
 PT_PER_CM = 72.0 / 2.54
 CPDF = os.environ.get("CPDF", "cpdf")
@@ -172,9 +176,14 @@ def build_sequence(args, parser):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("templates", nargs="+",
+    p.add_argument("templates", nargs="*",
                    help="lean seed PDFs with NO page numbers, in order A B C ... "
-                        "(without --pattern: exactly two = FRONT BACK)")
+                        "(without --pattern: exactly two = FRONT BACK). "
+                        "None at all: give --paper")
+    p.add_argument("--paper", metavar="SETTINGS",
+                   help="template_designer_settings.json (or the folder holding it): "
+                        "draw the front (A) and the back (B) from the designer's "
+                        "settings instead of naming template PDFs")
     p.add_argument("--pattern",
                    help="page sequence over template letters, e.g. ABBBBBBB "
                         "(A=1st template, B=2nd, ...). If omitted: FRONT BACK x -x.")
@@ -274,6 +283,21 @@ def main(argv=None):
     if students < 1:
         p.error("need at least one student")
 
+    # --- templates: PDFs named on the command line, or drawn from --paper ---
+    paper_dir = None
+    if args.templates and args.paper:
+        p.error("name template PDFs or give --paper, not both")
+    if not args.templates:
+        if not args.paper:
+            p.error("no templates: name the template PDFs or give --paper <settings file>")
+        paper_dir = tempfile.mkdtemp(prefix="klausur_paper_")
+        try:
+            args.templates = paper_pdf.write_templates(args.paper, paper_dir)
+        except paper_pdf.PaperError as e:
+            shutil.rmtree(paper_dir, ignore_errors=True)
+            p.error(str(e))
+        print(f"paper: front and back drawn from {paper_pdf.settings_path(args.paper)}")
+
     # --- resolve the booklet page sequence ---
     seq, mode_desc = build_sequence(args, p)
     pages_per_student = sum(page_count(t) for t in seq)
@@ -346,6 +370,8 @@ def main(argv=None):
             print(f"work dir kept: {work}")
         else:
             shutil.rmtree(work, ignore_errors=True)
+        if paper_dir:
+            shutil.rmtree(paper_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

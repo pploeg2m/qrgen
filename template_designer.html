@@ -174,7 +174,8 @@ const CLI_SPEC = [
   { k: 'script', l: 'Script', d: 'assemble_PDF4exam.py', meta: 1 },
   { k: 'cpdf', l: 'cpdf binary', d: '', meta: 1, help: 'sets the CPDF environment variable; empty = "cpdf" on PATH' },
   { h: 'Booklet' },
-  { k: 'templates', l: 'templates', t: 'area', d: 'front.pdf\nback.pdf', pos: 1, help: 'one PDF per line, in order A, B, C … (no page numbers in them). Without --pattern: exactly two = FRONT BACK' },
+  { k: 'templates', l: 'templates', t: 'area', d: 'front.pdf\nback.pdf', pos: 1, help: 'one PDF per line, in order A, B, C … (no page numbers in them). Without --pattern: exactly two = FRONT BACK. Empty: the script draws front (A) and back (B) from the --paper file' },
+  { k: 'paper', f: '--paper', d: 'template_designer_settings.json', paper: 1, help: 'the settings file saved here (or its folder). Used only when no template PDF is named; save it again after every change to the page' },
   { k: 'pattern', f: '--pattern', d: '', help: 'page sequence over template letters, e.g. ABBBBBBB. Empty = FRONT BACK × -x' },
   { k: 'students', f: '-s', long: '--students', t: 'int', d: '', help: 'number of students (optional when a Matrikel file is given)' },
   { k: 'replicate', f: '-x', long: '--replicate', t: 'int', d: '', help: 'sheet replications in FRONT/BACK mode (ignored with --pattern)' },
@@ -534,7 +535,8 @@ function buildCommand() {
   const c = S.cli, errs = [], parts = [];
   if (String(c.cpdf).trim()) parts.push('CPDF=' + shq(c.cpdf.trim()));
   parts.push(shq(c.python.trim() || 'python3'), shq(c.script.trim() || 'assemble_PDF4exam.py'));
-  const tpl = templateList();
+  const tpl = templateList(), paper = String(c.paper ?? '').trim();
+  const nTpl = tpl.length || (paper ? 2 : 0);      // --paper stands for two templates: A = front, B = back
   tpl.forEach(t => parts.push(shq(t)));
   const flags = [];
   for (const s of CLI_SPEC) {
@@ -542,6 +544,7 @@ function buildCommand() {
     const v = c[s.k];
     if (s.t === 'bool') { if (v) flags.push(s.f); continue; }
     const str = String(v ?? '').trim();
+    if (s.paper) { if (!tpl.length && str !== '') flags.push(s.f + ' ' + shq(str)); continue; }   // only in place of template PDFs
     if (str === '') continue;
     if (!s.always && !S.ui.allFlags && str === String(s.d)) continue;
     if (!s.always && S.ui.allFlags && String(s.d) === '' && str === '') continue;
@@ -550,15 +553,15 @@ function buildCommand() {
   // the same checks the script's argparse section performs
   const pat = String(c.pattern).trim().toUpperCase(), stud = String(c.students).trim(), mat = String(c.matrikel).trim();
   let pages = null;
-  if (!tpl.length) errs.push('at least one template PDF is required');
+  if (!nTpl) errs.push('name the template PDFs, or a --paper settings file to draw the pages from');
   if (pat) {
     for (const ch of pat) {
       if (ch < 'A' || ch > 'Z') { errs.push(`--pattern letter '${ch}' is not A-Z`); break; }
-      if (ch.charCodeAt(0) - 65 >= tpl.length) { errs.push(`--pattern uses '${ch}' but only ${tpl.length} template(s) are given`); break; }
+      if (ch.charCodeAt(0) - 65 >= nTpl) { errs.push(`--pattern uses '${ch}' but only ${nTpl} template(s) are given`); break; }
     }
     pages = pat.length;
   } else {
-    if (tpl.length !== 2) errs.push('without --pattern exactly two templates are needed: FRONT BACK');
+    if (nTpl !== 2) errs.push('without --pattern exactly two templates are needed: FRONT BACK');
     if (!(parseInt(c.replicate) > 0)) errs.push('-x/--replicate is required when --pattern is empty');
     else pages = 2 * parseInt(c.replicate);
   }
@@ -570,7 +573,8 @@ function buildCommand() {
     const n = stud === '' ? null : parseInt(stud), start = Math.round(numOr(c.package_start, 1));
     sum = `${pages} pages per student (${Math.ceil(pages / 2)} sheets, one page per template assumed)`
       + (n ? ` × ${n} students = ${pages * n} pages` : ' × one student per Matrikel line')
-      + ` · QR ${payload(start, 1)}` + (n ? ` … ${payload(start + n - 1, pages)}` : ' …');
+      + ` · QR ${payload(start, 1)}` + (n ? ` … ${payload(start + n - 1, pages)}` : ' …')
+      + (tpl.length ? '' : ` · pages drawn from ${paper}: save the settings there again after every change`);
   }
   let text = parts.concat(flags).join(' ');
   if (text.length > 90) text = parts.join(' ') + flags.map(f => ' \\\n  ' + f).join('');
@@ -817,7 +821,20 @@ function onInput(e) {
   refresh(rebuild && type === 'bool');
 }
 const SETTINGS_FILE = 'template_designer_settings.json';
-function settingsJson() { return JSON.stringify({ ...S, layout: layoutBlock() }, null, 1); }
+/* The two pages as drawing steps, for assemble_PDF4exam.py --paper (paper_pdf.py):
+   the very list the preview and the PDF downloads are made from, with the
+   fonts and the logo it needs. The script lays out nothing itself. */
+function pagesBlock() {
+  const fam = FONTS[S.g.font] || FONTS.Helvetica;
+  const out = { unit: 'mm', origin: 'top-left', page: [PAGE_W, PAGE_H], fonts: { R: fam.R, B: fam.B, I: fam.I, BI: fam.BI }, logo: null };
+  for (const side of ['front', 'back']) {
+    const ops = buildOps(side).ops;
+    if (ops.some(o => o.t === 'img')) out.logo = logoData().url;
+    out[side] = { file: S[side].file, ops };
+  }
+  return out;
+}
+function settingsJson() { return JSON.stringify({ ...S, layout: layoutBlock(), pages: pagesBlock() }, null, 1); }
 /* The whole paper in one go: both PDFs and the settings (with the layout
    block) into a folder the user picks - the folder scan2e2x takes as paper.
    Needs the browser's folder access (Chrome, Edge); elsewhere the three
