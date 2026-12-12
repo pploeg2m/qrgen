@@ -31,7 +31,7 @@ let initError = null;
 try { vm.runInContext(src, ctx); } catch (e) { initError = e.message; }
 
 const res = vm.runInContext(`(function (raw) {
-  const fromStore = { paper: S.cli.paper };
+  const fromStore = { paper: S.cli.paper, cli: { ...S.cli } };
   if (raw) S = adopt(JSON.parse(raw));
   const out = { name: SETTINGS_FILE, json: settingsJson(), cliPaper: S.cli.paper, fromStore };
   for (const side of ['front', 'back']) out[side] = { name: S[side].file, data: pdfFor(side) };
@@ -44,5 +44,5 @@ for (const side of ['front', 'back']) {
   const d = res[side].data;
   fs.writeFileSync(path.join(outDir, res[side].name), typeof d === 'string' ? Buffer.from(d, 'latin1') : Buffer.from(d.buffer || d));
 }
-console.log(JSON.stringify({ initError, savedAs: res.name, cliPaper: res.cliPaper, cliPaperFromStore: res.fromStore.paper,
+console.log(JSON.stringify({ initError, savedAs: res.name, cliPaper: res.cliPaper, cliPaperFromStore: res.fromStore.paper, cliFromStore: res.fromStore.cli,
   front: res.front.name, back: res.back.name, bytes: res.json.length }));

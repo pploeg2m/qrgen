@@ -829,6 +829,16 @@ const PAPER_FORMAT = 'qrgen-paper', PAPER_VERSION = 1;
 /* Settings from a file or from the browser's store, on top of the defaults. */
 function adopt(data) {
   const s = deepMerge(defaults('Fv2'), data);
+  // A number typed into a flag field is kept as the field's text ('' = flag not
+  // given). deepMerge takes a value only when it has the type of the default, so
+  // it would put the default back wherever that is a number: -s, --package-start,
+  // the QR's place and size, the font sizes.
+  const given = data && data.cli && typeof data.cli === 'object' ? data.cli : {};
+  for (const f of CLI_SPEC) {
+    if (!f.k || (f.t !== 'int' && f.t !== 'num') || typeof given[f.k] !== 'string') continue;
+    const v = given[f.k].trim();
+    if (v === '' || Number.isFinite(Number(v))) s.cli[f.k] = v;
+  }
   if (s.cli.paper === OLD_SETTINGS_FILE) s.cli.paper = SETTINGS_FILE;   // the command line names the file as it is saved now
   return s;
 }

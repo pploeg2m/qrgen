@@ -64,3 +64,32 @@ def test_old_file_name_in_the_command_line_is_replaced(tmp_path):
     assert run_designer(tmp_path / "store", None, stored=old)["cliPaperFromStore"] == "paper.json"
     # a name the user chose stays
     assert run_designer(tmp_path / "own", {"cli": {"paper": "exam7/paper.json"}})["cliPaper"] == "exam7/paper.json"
+
+
+# What the page stores for a number typed into a flag field: the text of the field.
+TYPED = {"students": "100", "package_start": "427", "qr_x_cm": "1.5", "num_size": "14", "replicate": "8"}
+
+
+def test_typed_numbers_of_the_flags_survive_load_and_reload(tmp_path):
+    rep = run_designer(tmp_path / "file", {"cli": TYPED})
+    with open(tmp_path / "file" / rep["savedAs"], encoding="utf-8") as f:
+        saved = json.load(f)["cli"]
+    assert {k: saved[k] for k in TYPED} == TYPED
+    # the same after a reload of the page: the browser's store holds what was typed
+    rep = run_designer(tmp_path / "store", None, stored={"cli": TYPED})
+    assert {k: rep["cliFromStore"][k] for k in TYPED} == TYPED
+    # and a saved file loads into itself
+    again = run_designer(tmp_path / "again", {"cli": saved})
+    with open(tmp_path / "again" / again["savedAs"], encoding="utf-8") as f:
+        assert json.load(f)["cli"] == saved
+
+
+def test_emptied_flag_stays_empty_and_junk_is_not_taken(tmp_path, sample):
+    rep = run_designer(tmp_path, {"cli": {"students": "", "package_start": "", "num_size": "big",
+                                          "border": [4], "qr_size_cm": 2.5}})
+    with open(tmp_path / rep["savedAs"], encoding="utf-8") as f:
+        cli = json.load(f)["cli"]
+    assert cli["students"] == "" and cli["package_start"] == ""      # "not given"
+    assert cli["num_size"] == sample["cli"]["num_size"]              # not a number: the default stays
+    assert cli["border"] == sample["cli"]["border"]
+    assert cli["qr_size_cm"] == 2.5                                  # a number in the file, as before
