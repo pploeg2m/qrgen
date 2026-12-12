@@ -16,18 +16,18 @@ assembler: pass a FRONT template and a BACK template (each 1 page), or a single
 2-page template. Page 1 -> front side (default F), page 2 -> back side (default B).
 The side letters are configurable via --front-side / --back-side.
 
-The QR renderer and all cpdf helpers are shared with assemble_PDF4exam.py, which
-must sit next to this file (as must gen_qrcode_numbers.py).
+The QR renderer and the stamping helpers are shared with assemble_PDF4exam.py,
+which must sit next to this file (as must gen_qrcode_numbers.py).
 
     assemble_supplementary.py FRONT [BACK] -n N -o OUT.pdf [options]
 
-Or name no template and give --paper <template_designer_settings.json>: the two
-sides are drawn from the settings file the template designer saved (paper_pdf.py),
+Or name no template and give --paper <paper.json>: the two sides are drawn
+from the paper file the template designer saved (paper_pdf.py),
 as in assemble_PDF4exam.py. --paper-pages picks which designer page goes on which
 side: FB (default) = designer front + designer back, BB = the back page on both
 sides (a sheet without the name header), F or B = a one-sided sheet.
 
-    assemble_supplementary.py --paper template_designer_settings.json -n N -o OUT.pdf
+    assemble_supplementary.py --paper paper.json -n N -o OUT.pdf
 """
 import argparse
 import os
@@ -35,10 +35,12 @@ import shutil
 import sys
 import tempfile
 
-# Reuse the cpdf helpers and QR renderer from the main assembler next to us.
+import fitz  # PyMuPDF
+
+# Reuse the stamping helpers and QR renderer from the main assembler next to us.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from assemble_PDF4exam import (  # noqa: E402
-    run, page_count, stamp_qr, add_text_page, add_text_cover, ensure_qr, PT_PER_CM,
+    build_booklet, page_count, stamp_qr, text_bottomleft, text_topright, ensure_qr, PT_PER_CM,
 )
 import paper_pdf  # noqa: E402
 
@@ -54,10 +56,9 @@ def sup_payload(args, sheet_id, side):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--paper", metavar="SETTINGS",
-                   help="template_designer_settings.json (or the folder holding it): "
-                        "draw the sheet from the designer's settings instead of "
-                        "naming template PDFs")
+    p.add_argument("--paper", metavar="PAPER",
+                   help="paper.json, the designer's paper file (or the folder holding it): "
+                        "draw the sheet from it instead of naming template PDFs")
     p.add_argument("--paper-pages", default="FB", metavar="FB|BB|FF|BF|F|B",
                    help="with --paper: the designer page (F = its front, B = its back) "
                         "for the sheet's first and second side (default: FB)")
@@ -117,7 +118,7 @@ def main(argv=None):
     p.add_argument("--keep-temp", action="store_true", help="keep the working directory")
     args = p.parse_args(argv)
 
-    # cpdf ignores inputs not ending in .pdf; normalise the output name.
+    # the output is a PDF: name it so
     if os.path.splitext(args.output)[1].lower() != ".pdf":
         args.output += ".pdf"
         print(f"note: output has no .pdf extension, writing to {args.output}")
@@ -129,7 +130,7 @@ def main(argv=None):
         p.error("name template PDFs or give --paper, not both")
     if not args.templates:
         if not args.paper:
-            p.error("no templates: name the template PDF(s) or give --paper <settings file>")
+            p.error("no templates: name the template PDF(s) or give --paper <paper.json>")
         pick = args.paper_pages.strip().upper()
         if not (1 <= len(pick) <= 2) or set(pick) - set("FB"):
             p.error("--paper-pages takes one or two of the letters F and B, e.g. FB or BB")
@@ -169,41 +170,47 @@ def main(argv=None):
           f"(ids {args.sup_prefix}{args.sup_start:06d}.."
           f"{args.sup_prefix}{args.sup_start + args.count - 1:06d})")
 
-    work = tempfile.mkdtemp(prefix="supp_")
-    sheet_pdfs = []
+    work = tempfile.mkdtemp(prefix="supp_") if args.keep_temp else None
     try:
         # Build the base sheet once (front then back), then copy it per sheet.
-        base = os.path.join(work, "sheet_base.pdf")
-        run([*args.templates, "-o", base])
+        base = build_booklet(args.templates)
+        base_bytes = base.tobytes()
+        base.close()
+        if work:
+            with open(os.path.join(work, "sheet_base.pdf"), "wb") as f:
+                f.write(base_bytes)
 
+        final = fitz.open()
         for i in range(args.count):
             sheet_id = args.sup_start + i
-            sp = os.path.join(work, f"supp_{sheet_id:06d}.pdf")
-            shutil.copy(base, sp)
-            for page in range(1, total_pages + 1):
-                payload = sup_payload(args, sheet_id, side_of[page])
+            sd = fitz.open("pdf", base_bytes)
+            for pno, page in enumerate(sd, start=1):
+                payload = sup_payload(args, sheet_id, side_of[pno])
                 png = ensure_qr(args.qr_dir, payload,
                                 args.qr_size_cm, args.dpi, args.border)
-                stamp_qr(sp, page, png, args.qr_x_cm, args.qr_y_cm, args.qr_size_cm)
+                stamp_qr(page, png, args.qr_x_cm, args.qr_y_cm, args.qr_size_cm)
                 if want_label:
-                    add_text_page(sp, payload, text_x, label_y,
-                                  args.label_font, args.label_size, page)
+                    text_bottomleft(page, payload, text_x, label_y,
+                                    args.label_font, args.label_size)
             if not args.no_sup_number:
                 num_text = f"{args.sup_num_prefix}{args.sup_prefix}{sheet_id:06d}"
-                add_text_cover(sp, num_text, args.sup_num_font, args.sup_num_size,
-                               args.sup_num_dx, args.sup_num_dy)
-            sheet_pdfs.append(sp)
+                text_topright(sd[0], num_text, args.sup_num_dx, args.sup_num_dy,
+                              args.sup_num_font, args.sup_num_size)
+            if work:
+                sd.save(os.path.join(work, f"supp_{sheet_id:06d}.pdf"))
+            final.insert_pdf(sd)
+            sd.close()
             print(f"  sheet {i + 1}/{args.count} "
                   f"(id {args.sup_prefix}{sheet_id:06d}) done", end="\r", flush=True)
         print()
 
-        run([*sheet_pdfs, "-o", args.output])
-        print(f"wrote {args.output}  ({page_count(args.output)} pages)")
+        final.save(args.output, garbage=4, deflate=True)
+        n = len(final)
+        final.close()
+        print(f"wrote {args.output}  ({n} pages)")
     finally:
-        if args.keep_temp:
+        if work:
             print(f"work dir kept: {work}")
-        else:
-            shutil.rmtree(work, ignore_errors=True)
         if paper_dir:
             shutil.rmtree(paper_dir, ignore_errors=True)
 

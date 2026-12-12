@@ -172,7 +172,6 @@ const CLI_SPEC = [
   { h: 'Invocation' },
   { k: 'python', l: 'Python', d: 'python3', meta: 1 },
   { k: 'script', l: 'Script', d: 'assemble_PDF4exam.py', meta: 1 },
-  { k: 'cpdf', l: 'cpdf binary', d: '', meta: 1, help: 'sets the CPDF environment variable; empty = "cpdf" on PATH' },
   { h: 'Booklet' },
   { k: 'templates', l: 'templates', t: 'area', d: 'front.pdf\nback.pdf', pos: 1, help: 'one PDF per line, in order A, B, C … (no page numbers in them). Without --pattern: exactly two = FRONT BACK. Empty: the script draws front (A) and back (B) from the --paper file' },
   { k: 'paper', f: '--paper', d: 'paper.json', paper: 1, help: 'the paper file saved here (or its folder). Used only when no template PDF is named; save it again after every change to the page' },
@@ -533,7 +532,6 @@ const shq = s => /^[A-Za-z0-9_\/.:=+,@%-]+$/.test(s) ? s : "'" + String(s).repla
 function templateList() { return String(S.cli.templates).split('\n').map(s => s.trim()).filter(Boolean); }
 function buildCommand() {
   const c = S.cli, errs = [], parts = [];
-  if (String(c.cpdf).trim()) parts.push('CPDF=' + shq(c.cpdf.trim()));
   parts.push(shq(c.python.trim() || 'python3'), shq(c.script.trim() || 'assemble_PDF4exam.py'));
   const tpl = templateList(), paper = String(c.paper ?? '').trim();
   const nTpl = tpl.length || (paper ? 2 : 0);      // --paper stands for two templates: A = front, B = back

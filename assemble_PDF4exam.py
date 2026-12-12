@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Build a per-student exam PDF from lean seed page templates, using cpdf.
+"""Build a per-student exam PDF from lean seed page templates.
 
 Pipeline:
 
   1. Take one or more lean raw PDFs, NO page numbers. In order they are the
      templates A, B, C, ... (1st positional = A, 2nd = B, ...).
-     Or name no PDF and give --paper <template_designer_settings.json>: the
-     front (A) and the back (B) are then drawn from the settings file the
-     template designer saved, exactly as the designer showed them (paper_pdf.py).
+     Or name no PDF and give --paper <paper.json>: the front (A) and the back
+     (B) are then drawn from the paper file the template designer saved,
+     exactly as the designer showed them (paper_pdf.py).
   2. Build one student booklet from those templates:
        - with --pattern ABBBBBBB: page 1 = A, then 7x B  -> 8 pages (the pattern
          IS the per-student page sequence; -x is ignored).
@@ -24,19 +24,27 @@ Pipeline:
   6. If a Matrikel file is given (--matrikel <file>, one number per line), print
      each student's Matrikel number to the right of the QR on every one of their pages.
 
-cpdf cannot find-and-replace baked-in page numbers, which is exactly why the
-templates must start numberless: we *add* numbers in step 3 rather than replace.
+Page numbers cannot be found and replaced in a finished template, which is
+exactly why the templates must start numberless: we *add* numbers in step 3
+rather than replace.
 
-QR placement uses cpdf's -draw mode (origin = page bottom-left, unit = PostScript
-point; 1 cm = 28.3465 pt). The image is drawn into a 1x1 unit square, so scaling
-by size_cm-in-points yields the exact physical size.
+Positions are counted from the page's bottom-left corner in PostScript points
+(1 cm = 28.3465 pt), the way the flags give them:
+  * text "from bottom-left": the baseline starts at (x from the left, y from
+    the bottom);
+  * text "from bottom-right" / "from top-right": the right end stands dx from
+    the right page edge, the baseline dy from the bottom / from the top;
+  * the QR image fills the square (x, y)-(x+size, y+size).
+
+Needs PyMuPDF and qrcode (requirements.txt). No other program is called.
 """
 import argparse
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
+
+import fitz  # PyMuPDF
 
 # QR rendering is shared with the CSV generator living next to this file.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -44,64 +52,73 @@ from gen_qrcode_numbers import make_qr  # noqa: E402
 import paper_pdf  # noqa: E402
 
 PT_PER_CM = 72.0 / 2.54
-CPDF = os.environ.get("CPDF", "cpdf")
+# The 14 standard PDF fonts under the names the flags take -> PyMuPDF's names.
+_FONTS = {
+    "helvetica": "helv", "helvetica-bold": "hebo", "helvetica-oblique": "heit",
+    "helvetica-boldoblique": "hebi",
+    "courier": "cour", "courier-bold": "cobo", "courier-oblique": "coit",
+    "courier-boldoblique": "cobi",
+    "times-roman": "tiro", "times-bold": "tibo", "times-italic": "tiit",
+    "times-bolditalic": "tibi", "symbol": "symb", "zapfdingbats": "zadb",
+}
 
 
-def run(args):
-    subprocess.run([CPDF, *args], check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+def _font(name):
+    return _FONTS.get(name.lower(), name)
 
 
 def page_count(pdf):
-    out = subprocess.run([CPDF, "-pages", pdf], check=True, capture_output=True, text=True)
-    return int(out.stdout.strip())
+    with fitz.open(pdf) as d:
+        return len(d)
 
 
-def stamp_qr(pdf, page, png, x_cm, y_cm, size_cm):
-    """Draw `png` onto a single 1-based `page` of `pdf` in place."""
+def _prep(page):
+    """Close the template's own drawing state, so that what we add is not
+    moved, scaled or coloured by something the template left open."""
+    if not page.is_wrapped:
+        page.wrap_contents()
+
+
+def stamp_qr(page, png, x_cm, y_cm, size_cm):
+    """Draw `png` into the square at (x_cm, y_cm) from the page's bottom-left."""
     x = x_cm * PT_PER_CM
     y = y_cm * PT_PER_CM
     s = size_cm * PT_PER_CM
-    tmp = pdf + ".tmp"
-    run([pdf, str(page), "-draw",
-         "-draw-png", f"QR={png}",
-         "-push",
-         "-mtrans", f"{x:.3f} {y:.3f}",
-         "-mscale", f"0 0 {s:.3f} {s:.3f}",
-         "-image", "QR",
-         "-pop",
-         "-o", tmp])
-    os.replace(tmp, pdf)
+    h = page.rect.height
+    _prep(page)
+    page.insert_image(fitz.Rect(x, h - y - s, x + s, h - y), filename=png)
 
 
-def add_text_all(pdf, text, x_pt, y_pt, font, size):
-    """Superimpose `text` at (x_pt, y_pt) from page bottom-left on ALL pages."""
-    tmp = pdf + ".tmp"
-    run(["-add-text", text,
-         "-font", font, "-font-size", str(size),
-         "-bottomleft", f"{x_pt:.3f} {y_pt:.3f}",
-         pdf, "-o", tmp])
-    os.replace(tmp, pdf)
+def text_bottomleft(page, text, x_pt, y_pt, font, size):
+    """`text` with its baseline starting at (x_pt, y_pt) from the bottom-left."""
+    _prep(page)
+    page.insert_text(fitz.Point(x_pt, page.rect.height - y_pt), text,
+                     fontname=_font(font), fontsize=size)
 
 
-def add_text_page(pdf, text, x_pt, y_pt, font, size, page):
-    """Superimpose `text` at (x_pt, y_pt) from bottom-left on ONE 1-based page."""
-    tmp = pdf + ".tmp"
-    run(["-add-text", text,
-         "-font", font, "-font-size", str(size),
-         "-bottomleft", f"{x_pt:.3f} {y_pt:.3f}",
-         pdf, str(page), "-o", tmp])
-    os.replace(tmp, pdf)
+def text_bottomright(page, text, dx_pt, dy_pt, font, size):
+    """`text` right-aligned dx from the right edge, baseline dy from the bottom."""
+    w = fitz.get_text_length(text, fontname=_font(font), fontsize=size)
+    _prep(page)
+    page.insert_text(fitz.Point(page.rect.width - dx_pt - w, page.rect.height - dy_pt),
+                     text, fontname=_font(font), fontsize=size)
 
 
-def add_text_cover(pdf, text, font, size, dx_pt, dy_pt):
-    """Superimpose `text` on the cover (page 1), offset (dx, dy) from the top-right."""
-    tmp = pdf + ".tmp"
-    run(["-add-text", text,
-         "-font", font, "-font-size", str(size),
-         "-topright", f"{dx_pt:.3f} {dy_pt:.3f}",
-         pdf, "1", "-o", tmp])
-    os.replace(tmp, pdf)
+def text_topright(page, text, dx_pt, dy_pt, font, size):
+    """`text` right-aligned dx from the right edge, baseline dy from the top."""
+    w = fitz.get_text_length(text, fontname=_font(font), fontsize=size)
+    _prep(page)
+    page.insert_text(fitz.Point(page.rect.width - dx_pt - w, dy_pt), text,
+                     fontname=_font(font), fontsize=size)
+
+
+def build_booklet(seq):
+    """The template PDFs of `seq`, one after the other, as one document."""
+    doc = fitz.open()
+    for t in seq:
+        with fitz.open(t) as src:
+            doc.insert_pdf(src)
+    return doc
 
 
 def sheet_side(page):
@@ -180,10 +197,10 @@ def main(argv=None):
                    help="lean seed PDFs with NO page numbers, in order A B C ... "
                         "(without --pattern: exactly two = FRONT BACK). "
                         "None at all: give --paper")
-    p.add_argument("--paper", metavar="SETTINGS",
-                   help="template_designer_settings.json (or the folder holding it): "
-                        "draw the front (A) and the back (B) from the designer's "
-                        "settings instead of naming template PDFs")
+    p.add_argument("--paper", metavar="PAPER",
+                   help="paper.json, the designer's paper file (or the folder holding it): "
+                        "draw the front (A) and the back (B) from it instead of "
+                        "naming template PDFs")
     p.add_argument("--pattern",
                    help="page sequence over template letters, e.g. ABBBBBBB "
                         "(A=1st template, B=2nd, ...). If omitted: FRONT BACK x -x.")
@@ -263,8 +280,7 @@ def main(argv=None):
     p.add_argument("--keep-temp", action="store_true", help="keep the working directory")
     args = p.parse_args(argv)
 
-    # cpdf ignores input files whose name does not end in .pdf, so normalise the
-    # output name (otherwise reading it back for the page count would fail).
+    # the output is a PDF: name it so
     if os.path.splitext(args.output)[1].lower() != ".pdf":
         args.output += ".pdf"
         print(f"note: output has no .pdf extension, writing to {args.output}")
@@ -289,7 +305,7 @@ def main(argv=None):
         p.error("name template PDFs or give --paper, not both")
     if not args.templates:
         if not args.paper:
-            p.error("no templates: name the template PDFs or give --paper <settings file>")
+            p.error("no templates: name the template PDFs or give --paper <paper.json>")
         paper_dir = tempfile.mkdtemp(prefix="klausur_paper_")
         try:
             args.templates = paper_pdf.write_templates(args.paper, paper_dir)
@@ -298,29 +314,33 @@ def main(argv=None):
             p.error(str(e))
         print(f"paper: front and back drawn from {paper_pdf.settings_path(args.paper)}")
 
-    # --- resolve the booklet page sequence ---
-    seq, mode_desc = build_sequence(args, p)
-    pages_per_student = sum(page_count(t) for t in seq)
-    print(f"booklet: {mode_desc} -> {pages_per_student} pages/student"
-          f"  x {students} students = {pages_per_student * students} pages total"
-          f"{'  (+Matrikel)' if matrikels else ''}")
+    for t in args.templates:
+        if not os.path.isfile(t):
+            p.error(f"template not found: {t}")
 
-    os.makedirs(args.qr_dir, exist_ok=True)
-    work = tempfile.mkdtemp(prefix="klausur_")
+    work = tempfile.mkdtemp(prefix="klausur_") if args.keep_temp else None
     try:
-        # 1. build the raw booklet from the template sequence (no numbers)
-        booklet_raw = os.path.join(work, "booklet_raw.pdf")
-        run([*seq, "-o", booklet_raw])
+        # --- resolve the booklet page sequence ---
+        seq, mode_desc = build_sequence(args, p)
+        pages_per_student = sum(page_count(t) for t in seq)
+        print(f"booklet: {mode_desc} -> {pages_per_student} pages/student"
+              f"  x {students} students = {pages_per_student * students} pages total"
+              f"{'  (+Matrikel)' if matrikels else ''}")
 
+        os.makedirs(args.qr_dir, exist_ok=True)
+
+        # 1. build the raw booklet from the template sequence (no numbers)
         # 2. stamp page numbers 1..pages_per_student -> restarts per student
-        numbered = os.path.join(work, "numbered.pdf")
-        if args.no_numbers:
-            shutil.copy(booklet_raw, numbered)
-        else:
-            run(["-add-text", "%Page",
-                 "-font", args.num_font, "-font-size", str(args.num_size),
-                 "-bottomright", f"{args.num_dx} {args.num_dy}",
-                 booklet_raw, "-o", numbered])
+        numbered = build_booklet(seq)
+        if not args.no_numbers:
+            for i, page in enumerate(numbered, start=1):
+                text_bottomright(page, str(i), args.num_dx, args.num_dy,
+                                 args.num_font, args.num_size)
+        numbered_bytes = numbered.tobytes()
+        numbered.close()
+        if work:
+            with open(os.path.join(work, "numbered.pdf"), "wb") as f:
+                f.write(numbered_bytes)
 
         # Text placed to the right of the QR, vertically centred on it. When both
         # the Matrikel and the QR label are printed, stack them on two lines.
@@ -336,40 +356,44 @@ def main(argv=None):
             mat_y = center_y - 0.35 * args.mat_size
             label_y = center_y - 0.35 * args.label_size
 
-        # 3. per student: copy the numbered booklet, stamp a unique QR on each page,
+        # 3. per student: a copy of the numbered booklet, a unique QR on each page,
         #    plus (by default) the human-readable payload next to it as a fallback.
-        student_pdfs = []
+        # 4. all students, one after the other, into the final document
+        final = fitz.open()
         for s in range(1, students + 1):
             pkg_number = args.package_start + (s - 1)
-            sp = os.path.join(work, f"student_{s:03d}.pdf")
-            shutil.copy(numbered, sp)
-            for page in range(1, pages_per_student + 1):
-                payload = regular_payload(args, pkg_number, page)
+            sd = fitz.open("pdf", numbered_bytes)
+            for pno, page in enumerate(sd, start=1):
+                payload = regular_payload(args, pkg_number, pno)
                 png = ensure_qr(args.qr_dir, payload,
                                 args.qr_size_cm, args.dpi, args.border)
-                stamp_qr(sp, page, png, args.qr_x_cm, args.qr_y_cm, args.qr_size_cm)
+                stamp_qr(page, png, args.qr_x_cm, args.qr_y_cm, args.qr_size_cm)
                 if want_label:
-                    add_text_page(sp, payload, text_x, label_y,
-                                  args.label_font, args.label_size, page)
-            if want_matrikel:
-                add_text_all(sp, matrikels[s - 1], text_x, mat_y,
-                             args.mat_font, args.mat_size)
+                    text_bottomleft(page, payload, text_x, label_y,
+                                    args.label_font, args.label_size)
+                if want_matrikel:
+                    text_bottomleft(page, matrikels[s - 1], text_x, mat_y,
+                                    args.mat_font, args.mat_size)
             if not args.no_cover_number:
                 cover_text = f"{args.cover_num_prefix}{args.package_prefix}{pkg_number:06d}"
-                add_text_cover(sp, cover_text, args.cover_num_font,
-                               args.cover_num_size, args.cover_num_dx, args.cover_num_dy)
-            student_pdfs.append(sp)
+                text_topright(sd[0], cover_text, args.cover_num_dx, args.cover_num_dy,
+                              args.cover_num_font, args.cover_num_size)
+            if work:
+                sd.save(os.path.join(work, f"student_{s:03d}.pdf"))
+            final.insert_pdf(sd)
+            sd.close()
             print(f"  student {s}/{students} done", end="\r", flush=True)
         print()
 
-        # 4. merge all students -> final
-        run([*student_pdfs, "-o", args.output])
-        print(f"wrote {args.output}  ({page_count(args.output)} pages)")
+        # garbage=4 also joins what the per-student copies have in common (the
+        # template's fonts and logo), so that many booklets stay a few MB.
+        final.save(args.output, garbage=4, deflate=True)
+        n = len(final)
+        final.close()
+        print(f"wrote {args.output}  ({n} pages)")
     finally:
-        if args.keep_temp:
+        if work:
             print(f"work dir kept: {work}")
-        else:
-            shutil.rmtree(work, ignore_errors=True)
         if paper_dir:
             shutil.rmtree(paper_dir, ignore_errors=True)
 

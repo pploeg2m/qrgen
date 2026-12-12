@@ -1,0 +1,4 @@
+# Printing: assemble_PDF4exam.py, assemble_supplementary.py, gen_qrcode_numbers.py.
+# paper_pdf.py and template_designer.html need nothing.
+qrcode[pil]>=7.4
+PyMuPDF>=1.24
