@@ -1,0 +1,8 @@
+# The QR read-back tools: qr_recover.py, orient_pages.py, decode_audit_300.py,
+# s01_qr_prototype.py. pyzbar needs the zbar library, pytesseract the tesseract
+# program, both from the system's package manager.
+opencv-python-headless>=4.8
+numpy
+PyMuPDF>=1.24
+pyzbar
+pytesseract

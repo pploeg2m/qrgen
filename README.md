@@ -1,219 +1,244 @@
-# qrgen — QR-coded exam booklet generator
+# qrgen — exam paper with a QR code on every page
 
-Tools to build print-ready exam PDFs where **every page carries a unique QR code**
-(for later scan/OCR reassembly via `scan2e2x`), plus optional page numbers and
-per-student Matrikel numbers.
+qrgen makes the paper for a written exam: answer sheets with a frame, a
+squared grid and, if wanted, a task bar with tick circles, and on **every page
+its own QR code**. After the exam the scanned pages can be sorted by machine:
+the code says which booklet a page belongs to, which sheet it is and which side.
 
-The overall flow is *inspired by* mail-merge (the MS-Word-style "one document ×
-a list of recipients" idea) — but this generator is fully self-contained: **no
-Microsoft Office / Word suite is needed to run it.** Everything is produced
-headlessly by `cpdf` and Python.
+Three steps:
 
-Two scripts:
-
-| Script | Purpose |
-|--------|---------|
-| [`gen_qrcode_numbers.py`](gen_qrcode_numbers.py) | Generate the QR PNGs and a semicolon-separated index CSV (one row per student/page). |
-| [`assemble_PDF4exam.py`](assemble_PDF4exam.py) | Assemble the full multi-student exam PDF from lean page templates, stamping page numbers + QR codes + Matrikel with `cpdf`. |
-
-`assemble_PDF4exam.py` is the main tool; `gen_qrcode_numbers.py` is only needed if you
-want the standalone CSV index (it shares the QR renderer, so `assemble_PDF4exam.py`
-generates any missing PNGs itself).
-
-## Requirements
-
-- **Python 3** with `qrcode[pil]` (Pillow). Install into the project venv:
-  ```bash
-  .venv/bin/python -m pip install "qrcode[pil]"
-  ```
-- **cpdf** (Coherent PDF, ≥ 2.9) on `PATH` — does the PDF replication, page
-  numbering, and QR stamping. Override the binary with the `CPDF` env var.
-- **Ghostscript** (`gs`) is only used for rendering/verification, not required to build.
-
-The QR id scheme is `<idsymbol><student:03d>-P<page:02d>` → e.g. `ID001-P01`.
-
----
-
-## Examples / use cases
-
-**1. Distinct cover page + 7 identical follow-up pages, 15 students.**
-Each exam has 8 pages: the first sheet (template **A** = `front.pdf`) carries the
-header lines (name / Matrikel fields), followed by 7 identical grid pages
-(template **B** = `back.pdf`). The pattern `ABBBBBBB` spells exactly that.
-```bash
-python3 assemble_PDF4exam.py front.pdf back.pdf --pattern ABBBBBBB --idsymbol ID -s 15 -o out.pdf
-```
-→ 15 × 8 = 120 pages; each student numbered 1…8; every page a unique QR `ID001-P01`…`ID015-P08`.
-
-**2. Classic front/back booklet, 50 students.**
-A two-page sheet (`front.pdf` + `back.pdf`) simply repeated 8× → 16 pages each.
-No `--pattern`, so `-x` drives the repetition.
-```bash
-python3 assemble_PDF4exam.py front.pdf back.pdf -x 8 --idsymbol ID -s 50 -o out.pdf
-```
-→ 50 × 16 = 800 pages.
-
-**3. Roster-driven: student count + printed Matrikel from a CSV.**
-The number of students comes from the roster file, and each student's Matrikel is
-printed to the right of the QR on every page.
-```bash
-python3 assemble_PDF4exam.py front.pdf back.pdf --pattern ABBBBBBB --idsymbol ID \
-  --matrikel sample_roster.csv -o out.pdf
-```
-→ one 8-page exam per line in `sample_roster.csv` (German `;`-CSV, Matrikel = column 1).
-
-**4. Three templates: cover, then two alternating answer layouts.**
-Letters map to templates in order (A = 1st, B = 2nd, C = 3rd). `ABCBC` = cover +
-two BC blocks = 5 pages.
-```bash
-python3 assemble_PDF4exam.py cover.pdf lined.pdf grid.pdf --pattern ABCBC --idsymbol EX -s 30 -o out.pdf
-```
-
-**5. Draft without page numbers, custom QR spot.**
-```bash
-python3 assemble_PDF4exam.py front.pdf back.pdf -x 4 --idsymbol ID -s 5 \
-  --no-numbers --qr-x-cm 17.0 --qr-y-cm 0.5 --qr-size-cm 1.5 -o draft.pdf
-```
-
----
-
-## assemble_PDF4exam.py
-
-```
-assemble_PDF4exam.py TEMPLATE... --idsymbol ID -o OUT.pdf [options]
-```
-
-Pipeline:
-
-1. Take one or more lean, **numberless** page-template PDFs, in order A, B, C, …
-2. Build one student booklet from them (see `--pattern`).
-3. Stamp page numbers `1..N` — **restarts per student** (every student gets 1, 2, 3, …).
-4. Replicate the numbered booklet for S students.
-5. Stamp a unique 2 cm QR on every page (lower-left, below the frame by default).
-6. Optionally print each student's Matrikel number to the right of the QR.
-
-### QR ids & `--idsymbol` (required)
-
-`--idsymbol` is the **prefix of the string every QR code encodes**. Each page's QR
-payload is built as:
-
-```
-<idsymbol><student:03d>-P<page:02d>
-```
-
-so `--idsymbol ID` yields `ID001-P01` (student 1, page 1), `ID015-P08`
-(student 15, page 8), and so on. This is the value a scanner reads back, and it is
-what `scan2e2x` uses to identify student + page during OCR reassembly. It also
-names the PNG files in `--qr-dir` (e.g. `qrcodes/ID001-P01.png`).
-
-It is **not** printed as visible text (that's the page number, and optionally the
-Matrikel). Any string works, and there is no default — you must pass one.
+1. **Design the page** in `template_designer.html` (a browser page, nothing to install).
+2. **Save the paper** as `paper.json`.
+3. **Build the print file**: `assemble_PDF4exam.py` writes one PDF with a
+   numbered, QR-stamped booklet per student.
 
 ```bash
-# QR payloads: ID001-P01, ID001-P02, ...
-assemble_PDF4exam.py front.pdf back.pdf -x 8 --idsymbol ID -s 50 -o out.pdf
-
-# different prefix -> EX001-P01, EX001-P02, ...
-assemble_PDF4exam.py front.pdf back.pdf -x 8 --idsymbol EX -s 50 -o out.pdf
-
-# namespace two exams so their QR payloads never collide
-assemble_PDF4exam.py front.pdf back.pdf -x 8 --idsymbol HS1 -s 50 -o klausur1.pdf
-assemble_PDF4exam.py front.pdf back.pdf -x 8 --idsymbol HS2 -s 50 -o klausur2.pdf
+python3 assemble_PDF4exam.py --paper paper.json --pattern ABBBBBBB -s 50 -o exam.pdf
 ```
 
-Notes:
-- Use it to **distinguish exams / runs** — reused ids across exams would produce
-  identical QR payloads and collide.
-- A new `idsymbol` generates a fresh set of PNGs in `--qr-dir`; old ones are left
-  untouched (harmless).
-- The `001` / `01` zero-padding is fixed in code, not part of `idsymbol`.
+→ 50 booklets of 8 pages: the designer's front page, then 7 times its back
+page; 400 pages, each with its own code.
 
-### Templates & `--pattern`
-
-- **Default (no `--pattern`)** — pass exactly two templates `FRONT BACK` and `-x N`;
-  the sheet `[FRONT BACK]` is replicated N times.
-  ```bash
-  assemble_PDF4exam.py front.pdf back.pdf -x 8 --idsymbol ID -s 50 -o out.pdf
-  ```
-- **`--pattern`** — the string maps letters to templates (A = 1st, B = 2nd, …) and
-  *is* the per-student page sequence (`-x` is ignored). `ABBBBBBB` = 1× A then 7× B = 8 pages.
-  ```bash
-  assemble_PDF4exam.py A.pdf B.pdf C.pdf --pattern ABBC --idsymbol ID -s 50 -o out.pdf
-  ```
-
-### Students / Matrikel
-
-Give **either** `-s/--students N` **or** `--matrikel FILE` (the file's line count sets S).
-
-`--matrikel FILE` accepts:
-- a plain list — one Matrikel number per line, or
-- a **German CSV** (`;` separated) — the **first column** is the Matrikel number, rest ignored.
+## Install
 
 ```bash
-# sample_roster.csv rows look like: 90000001;Alster;Anna;;HS1;...
-assemble_PDF4exam.py front.pdf back.pdf -x 8 --idsymbol ID \
-  --matrikel sample_roster.csv -o out.pdf
+python3 -m pip install -r requirements.txt     # qrcode, PyMuPDF
 ```
-The Matrikel number is printed to the right of the QR on every page of that student.
-(No header-row skipping — strip any header line first.)
 
-### Key options
+Python 3. No other program is needed.
+
+## 1. The template designer
+
+Open `template_designer.html` in a browser. It works from the file, without a
+server, and keeps its state in the browser.
+
+- **Preset**: plain pages, or pages with a task bar.
+- **Page layout**: grid cells, frame, header lines, logo, the task bar (number
+  of tasks, circle size and spacing, an extra circle "this page is not graded").
+- **Script flags**: everything `assemble_PDF4exam.py` takes. The preview shows
+  what the script will stamp (QR code, its text, page number, package number),
+  and the box at the bottom holds the finished command line.
+- **Save settings** writes `paper.json`. **Load settings** reads it back, also
+  the older `template_designer_settings.json`.
+- **Save paper to folder** (Chrome, Edge) writes `paper.json` and both page
+  PDFs into one folder.
+- The two blue buttons download the front and the back page as PDF.
+- **Full screen** (key `F`) shows the preview alone.
+
+## 2. The paper file
+
+`paper.json` is all another program needs to know about the paper:
+
+- `layout`: where the frame, the answer area and the tick circles are, in
+  millimetres. A scan pipeline reads this.
+- `pages`: the finished drawing steps of both pages. A printing tool draws
+  them; `paper_pdf.py` does it with Python's standard library alone.
+
+[PAPER_FORMAT.md](PAPER_FORMAT.md) describes every entry;
+[paper.schema.json](paper.schema.json) is the JSON Schema. The file names its
+format (`"format": "qrgen-paper"`) and its version.
+
+```bash
+python3 paper_pdf.py paper.json outdir/      # the two template PDFs, as the designer shows them
+```
+
+## 3. The print file: `assemble_PDF4exam.py`
+
+```
+assemble_PDF4exam.py --paper paper.json  -o OUT.pdf [options]
+assemble_PDF4exam.py TEMPLATE.pdf ...    -o OUT.pdf [options]
+```
+
+What it does:
+
+1. Takes the page templates: front (A) and back (B) drawn from `--paper`, or
+   the PDFs named on the command line, in order A, B, C, …
+2. Puts one booklet together (`--pattern`, or `FRONT BACK` × `-x`).
+3. Numbers its pages 1…N. Every booklet starts at 1 again.
+4. Repeats the booklet per student.
+5. Stamps a QR code on every page, lower left, with its text beside it.
+6. Prints the package number on the first page of each booklet, top right.
+7. With `--matrikel`, prints each student's Matrikel number beside the code.
+
+Templates must come without page numbers: the script adds them.
+
+### What a QR code says
+
+```
+<institution>-<doctype>-<template_version>-<package_prefix><package:06d>-S<sheet:02d>-<side>
+HRW-A-V1-P000427-S03-F
+```
+
+- `P000427` is the booklet ("package"). `--package-start 427` gives the first
+  booklet that number; the next gets 428, and so on. Choose a range that no
+  other exam uses.
+- `S03` is the sheet, `F` or `B` its side. The script assumes double-sided
+  printing: page 1 and 2 are sheet 1 front and back, page 3 and 4 sheet 2, …
+- `--institution`, `--doctype`, `--template-version`, `--package-prefix` set
+  the other fields (defaults `HRW`, `A`, `V1`, `P`).
+
+The same text stands beside the code, readable by eye and by OCR if a code is
+damaged (`--no-qr-label` leaves it out).
+
+### Pages of a booklet
+
+| | |
+|---|---|
+| `--pattern ABBBBBBB` | the booklet, page by page: A = first template, B = second, … |
+| `-x 8` (no pattern) | exactly two templates `FRONT BACK`, repeated 8 times: 16 pages |
+
+With `--paper`, A is the designer's front page and B its back page.
+
+### Students
+
+Give `-s N`, or `--matrikel FILE`. The file is a plain list, one number per
+line, or a `;`-separated CSV with the Matrikel number in the first column
+(`sample_roster.csv`). Its lines set the number of booklets, in that order.
+There is no header line: remove it first.
+
+### Examples
+
+```bash
+# 15 booklets: a cover and 7 answer pages
+python3 assemble_PDF4exam.py --paper paper.json --pattern ABBBBBBB -s 15 -o exam.pdf
+
+# one booklet per line of the roster, Matrikel number printed on every page
+python3 assemble_PDF4exam.py --paper paper.json --pattern ABBBBBBB \
+  --matrikel sample_roster.csv --package-start 427 -o exam.pdf
+
+# own template PDFs, front and back 8 times
+python3 assemble_PDF4exam.py front.pdf back.pdf -x 8 -s 50 -o exam.pdf
+
+# three templates: cover, then two answer layouts in turn
+python3 assemble_PDF4exam.py cover.pdf lined.pdf grid.pdf --pattern ABCBC -s 30 -o exam.pdf
+
+# a draft: no page numbers, the code somewhere else
+python3 assemble_PDF4exam.py front.pdf back.pdf -x 4 -s 5 --no-numbers \
+  --qr-x-cm 17.0 --qr-y-cm 0.5 --qr-size-cm 1.5 -o draft.pdf
+```
+
+### Options
 
 | Option | Default | Meaning |
 |--------|---------|---------|
-| `--idsymbol` | *(required)* | QR id prefix, e.g. `ID` |
-| `-o/--output` | *(required)* | final merged PDF |
-| `--pattern` | — | page sequence over template letters (e.g. `ABBC`) |
-| `-s/--students` | — | student count (or use `--matrikel`) |
-| `-x/--replicate` | — | sheet repeats in default FRONT/BACK mode |
-| `--matrikel` | — | Matrikel file (plain lines or `;`-CSV first column) |
-| `--qr-dir` | `qrcodes` | where QR PNGs are read/generated (relative to cwd) |
-| `--qr-x-cm` / `--qr-y-cm` | `0.95` / `0.12` | QR bottom-left from page bottom-left (cm) |
-| `--qr-size-cm` | `2.0` | QR edge length (cm) |
-| `--dpi` / `--border` | `300` / `4` | QR PNG resolution / quiet-zone modules |
-| `--mat-font` / `--mat-size` / `--mat-gap-cm` | Helvetica / 11 / 0.3 | Matrikel text style & gap from QR |
-| `--num-font` / `--num-size` | Helvetica / 12 | page-number font |
-| `--num-dx` / `--num-dy` | 36 / 28 | page-number offset from bottom-right corner (pt) |
-| `--no-numbers` | off | skip page numbering |
-| `--keep-temp` | off | keep the working directory |
+| `--paper` | — | `paper.json` or the folder holding it, in place of template PDFs |
+| `-o/--output` | *(required)* | the print file |
+| `--pattern` | — | pages of a booklet over the template letters |
+| `-x/--replicate` | — | repeats of `FRONT BACK` when there is no pattern |
+| `-s/--students` | — | number of booklets (or `--matrikel`) |
+| `--matrikel` | — | roster file; sets the number of booklets |
+| `--package-start` | `1` | package number of the first booklet |
+| `--institution` / `--doctype` / `--template-version` / `--package-prefix` | `HRW` / `A` / `V1` / `P` | fields of the QR text |
+| `--qr-x-cm` / `--qr-y-cm` | `0.95` / `0.12` | lower-left corner of the code, from the page's lower-left corner |
+| `--qr-size-cm` | `2.0` | edge of the code |
+| `--dpi` / `--border` | `300` / `4` | resolution of the code's picture / quiet zone in modules |
+| `--qr-dir` | `qrcodes` | folder for the code pictures (made when missing, reused when there) |
+| `--no-qr-label`, `--label-font`, `--label-size` | Helvetica 9 | the QR text beside the code |
+| `--mat-font`, `--mat-size`, `--mat-gap-cm` | Helvetica 11, 0.3 | Matrikel number; gap between code and text |
+| `--no-cover-number`, `--cover-num-prefix`, `--cover-num-font`, `--cover-num-size` | Helvetica 14 | package number on the first page |
+| `--cover-num-dx` / `--cover-num-dy` | `36` / `36` | its distance from the top-right corner, points |
+| `--no-numbers`, `--num-font`, `--num-size` | Helvetica 12 | page numbers |
+| `--num-dx` / `--num-dy` | `36` / `28` | their distance from the bottom-right corner, points |
+| `--keep-temp` | off | keep the numbered booklet and every student's PDF in a work folder |
 
-Coordinates use cpdf's convention: origin = page **bottom-left**, unit = point
-(1 cm = 28.3465 pt). The default QR placement matches the HRW template
-(frame left ≈ 0.95 cm, frame bottom ≈ 2.22 cm from page bottom).
+Fonts are the 14 standard PDF fonts (`Helvetica`, `Helvetica-Bold`,
+`Times-Roman`, `Courier`, …). `--idsymbol` from older command lines is still
+accepted and ignored.
 
-### Performance
+Lengths in cm are from the page's lower-left corner; 1 cm = 28.3465 points.
+The default place of the code fits the bundled pages: below the frame, at
+its left edge.
 
-QR stamping is one `cpdf` call per page (cpdf has no per-page batch image mode),
-so a build is `students × pages_per_student` invocations, each on a small
-per-student booklet. A 50-student × 16-page run is a few hundred calls — expect a
-couple of minutes.
+### Speed
 
----
+Everything runs in one process. 50 booklets of 16 pages (800 pages) took 6
+seconds on a 2021 laptop, 3 seconds when the code pictures were already there;
+the file was 2.6 MB.
 
-## gen_qrcode_numbers.py
+## Extra sheets: `assemble_supplementary.py`
 
-Generate the index CSV (semicolon-separated, UTF-8 **with BOM** so German-locale
-spreadsheet tools detect it) and, unless `--no-qr`, the QR PNGs.
+For students who need more paper: loose sheets, each with its own number in
+place of package and sheet.
 
 ```
-gen_qrcode_numbers.py STUDINUM PAGENUM IDSYMBOL [-o out.csv] [options]
+HRW-X-V1-X000123-F        HRW-X-V1-X000123-B
 ```
 
 ```bash
-# 50 students × 16 pages, prefix ID  ->  CSV + qrcodes/ID001-P01.png ...
-gen_qrcode_numbers.py 50 16 ID -o QRcodeNumbers.csv --qr-dir qrcodes
+python3 assemble_supplementary.py --paper paper.json -n 100 -o extra.pdf
+python3 assemble_supplementary.py --paper paper.json --paper-pages BB -n 100 -o extra.pdf
+python3 assemble_supplementary.py front.pdf back.pdf -n 100 --sup-start 500 -o extra.pdf
 ```
 
-CSV columns: `StudentID;PageNum;Combined[;QRcode]` where `Combined` = `ID001-P01`
-and `QRcode` is the absolute path to that page's QR PNG. Use `--no-qr` for the
-first three columns only. Options: `--size-cm` (2.0), `--dpi` (300), `--border`
-(4), `--qr-dir` (`qrcodes`).
+`--paper-pages` picks the designer page for the sheet's first and second side:
+`FB` (default), `BB` (the page without the name header on both sides), `F` or
+`B` for a one-sided sheet. `--sup-start` is the first sheet number,
+`--sup-num-prefix "Zusatz "` puts a word before the number printed on the
+sheet. The QR and label options are those of `assemble_PDF4exam.py`.
 
----
+## Reading the codes back
 
-## Files in this directory
+Small tools from the first scan trials, kept for checking a print run
+(`pip install -r requirements-readback.txt`):
 
-- `front.pdf` → `../../templates/HRWKlausurFP.pdf`, `back.pdf` → `HRWKlausurBP.pdf` (symlinks to the real seeds)
-- `sample_roster.csv` — example roster (German `;`-CSV, Matrikel in column 1)
-- `qrcodes/` — generated QR PNGs
-- `QRcodeNUmbers.csv` / `.xlsx` — sample index sheet
+| Script | Purpose |
+|--------|---------|
+| `qr_recover.py` | read a code from a scanned page: decoder, then OCR of the text beside it, then both again after straightening |
+| `orient_pages.py` | turn every scanned page so that its code is lower left |
+| `decode_audit_300.py` | decode every scanned page at 300 dpi and report what was read |
+| `s01_qr_prototype.py` | first prototype: orientation and code per PDF page (`qr_results.json` is one of its outputs) |
+
+`gen_qrcode_numbers.py` holds the QR renderer the assemblers use. Run on its
+own it writes an index CSV with one code picture per row, in the first scheme
+(`ID001-P01`), for a mail merge.
+
+## Tests
+
+```bash
+python3 -m pip install -r requirements-dev.txt
+python3 -m pytest tests
+```
+
+- the designer, run in node, and `paper_pdf.py` draw the same pages, byte for byte;
+- `tests/data/paper.json` (the designer's defaults) fits the schema;
+- the paper loader takes old files and refuses foreign or newer ones;
+- both assemblers: every code is decoded from the rendered page, every stamp
+  is measured.
+
+The designer tests need `node` and are skipped without it.
+
+## Files
+
+- `template_designer.html` — the designer
+- `PAPER_FORMAT.md`, `paper.schema.json` — the paper file
+- `paper_pdf.py` — draws the two pages from a paper file
+- `assemble_PDF4exam.py`, `assemble_supplementary.py` — the print files
+- `front.pdf`, `back.pdf` — plain HRW answer pages as template PDFs;
+  `frontFv2.docx` is the Word source of an earlier front page
+- `sample_roster.csv` — an invented roster
+- `tests/` — the tests
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The scripts use PyMuPDF, which is under the AGPL
+(or a commercial licence from Artifex), and qrcode (BSD).

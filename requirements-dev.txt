@@ -1,0 +1,8 @@
+# The tests: pytest tests/
+# The designer tests also need node (any current version) on PATH; without it
+# they are skipped.
+-r requirements.txt
+pytest>=7
+jsonschema>=4.18
+PyMuPDF>=1.24
+opencv-python-headless>=4.8
