@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/pploeg2m/qrgen/main/paper.schema.json",
+  "title": "qrgen paper file (paper.json), format version 1",
+  "description": "The file template_designer.html saves. PAPER_FORMAT.md explains every entry. Only format, format_version, layout and pages are the contract; all other top-level entries are the designer's own state.",
+  "type": "object",
+  "required": ["format", "format_version", "layout", "pages"],
+  "properties": {
+    "format": { "const": "qrgen-paper" },
+    "format_version": { "const": 1 },
+    "layout": { "$ref": "#/$defs/layout" },
+    "pages": { "$ref": "#/$defs/pages" }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "mm": { "type": "number", "description": "millimetres from the page's top-left corner, or a length in millimetres" },
+    "colour": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+    "point": {
+      "type": "array", "prefixItems": [{ "$ref": "#/$defs/mm" }, { "$ref": "#/$defs/mm" }], "minItems": 2, "maxItems": 2
+    },
+    "pageSize": {
+      "description": "[width, height] of the page in millimetres",
+      "type": "array", "prefixItems": [{ "type": "number", "exclusiveMinimum": 0 }, { "type": "number", "exclusiveMinimum": 0 }],
+      "minItems": 2, "maxItems": 2
+    },
+    "layout": {
+      "type": "object",
+      "required": ["unit", "origin", "page", "tasks", "pages", "front", "back"],
+      "properties": {
+        "unit": { "const": "mm" },
+        "origin": { "const": "top-left" },
+        "page": { "$ref": "#/$defs/pageSize" },
+        "tasks": { "type": "integer", "minimum": 0, "description": "number of tasks the task bar offers (0: no task bar)" },
+        "pages": { "type": "integer", "minimum": 0, "description": "pages of one booklet as the designer plans it: 2 x tasks" },
+        "front": { "$ref": "#/$defs/layoutSide" },
+        "back": { "$ref": "#/$defs/layoutSide" }
+      },
+      "additionalProperties": true
+    },
+    "layoutSide": {
+      "type": "object",
+      "required": ["file", "frame", "answer_top", "circles"],
+      "properties": {
+        "file": { "type": "string", "description": "file name of this side's PDF" },
+        "frame": {
+          "type": "object",
+          "required": ["left", "right", "top", "bottom"],
+          "properties": {
+            "left": { "$ref": "#/$defs/mm" }, "right": { "$ref": "#/$defs/mm" },
+            "top": { "$ref": "#/$defs/mm" }, "bottom": { "$ref": "#/$defs/mm" }
+          },
+          "additionalProperties": true
+        },
+        "answer_top": { "$ref": "#/$defs/mm", "description": "y where the answer area begins" },
+        "circles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["task", "cx", "cy", "r"],
+            "properties": {
+              "task": { "type": "integer", "minimum": 0, "description": "task number; 0 is the circle 'this page is not graded'" },
+              "cx": { "$ref": "#/$defs/mm" }, "cy": { "$ref": "#/$defs/mm" },
+              "r": { "type": "number", "exclusiveMinimum": 0 }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "pages": {
+      "type": "object",
+      "required": ["unit", "origin", "page", "fonts", "logo", "front", "back"],
+      "properties": {
+        "unit": { "const": "mm" },
+        "origin": { "const": "top-left" },
+        "page": { "$ref": "#/$defs/pageSize" },
+        "fonts": {
+          "description": "PDF base font name per text style",
+          "type": "object",
+          "required": ["R", "B", "I", "BI"],
+          "properties": {
+            "R": { "type": "string" }, "B": { "type": "string" }, "I": { "type": "string" }, "BI": { "type": "string" }
+          },
+          "additionalProperties": true
+        },
+        "logo": {
+          "description": "the image of the img steps as a JPEG data URL; null when no page shows one",
+          "anyOf": [{ "type": "null" }, { "type": "string", "pattern": "^data:image/jpeg;base64," }]
+        },
+        "front": { "$ref": "#/$defs/pageSide" },
+        "back": { "$ref": "#/$defs/pageSide" }
+      },
+      "additionalProperties": true
+    },
+    "pageSide": {
+      "type": "object",
+      "required": ["file", "ops"],
+      "properties": {
+        "file": { "type": "string", "description": "file name of this side's PDF" },
+        "ops": { "type": "array", "items": { "$ref": "#/$defs/step" }, "description": "drawing steps, drawn in this order" }
+      },
+      "additionalProperties": true
+    },
+    "step": {
+      "type": "object",
+      "required": ["t"],
+      "oneOf": [
+        {
+          "title": "lines",
+          "required": ["t", "c", "w", "segs"],
+          "properties": {
+            "t": { "const": "lines" },
+            "c": { "$ref": "#/$defs/colour" },
+            "w": { "type": "number", "exclusiveMinimum": 0 },
+            "segs": {
+              "type": "array",
+              "items": { "type": "array", "items": { "$ref": "#/$defs/mm" }, "minItems": 4, "maxItems": 4, "description": "[x1, y1, x2, y2]" }
+            }
+          }
+        },
+        {
+          "title": "rect",
+          "required": ["t", "x", "y", "w", "h"],
+          "properties": {
+            "t": { "const": "rect" },
+            "x": { "$ref": "#/$defs/mm" }, "y": { "$ref": "#/$defs/mm" },
+            "w": { "$ref": "#/$defs/mm" }, "h": { "$ref": "#/$defs/mm" },
+            "fill": { "$ref": "#/$defs/colour" },
+            "stroke": { "$ref": "#/$defs/colour" },
+            "sw": { "type": "number", "exclusiveMinimum": 0 }
+          },
+          "dependentRequired": { "stroke": ["sw"] }
+        },
+        {
+          "title": "circle",
+          "required": ["t", "cx", "cy", "r", "sw"],
+          "properties": {
+            "t": { "const": "circle" },
+            "cx": { "$ref": "#/$defs/mm" }, "cy": { "$ref": "#/$defs/mm" },
+            "r": { "type": "number", "exclusiveMinimum": 0 },
+            "sw": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        {
+          "title": "poly",
+          "required": ["t", "pts", "fill"],
+          "properties": {
+            "t": { "const": "poly" },
+            "pts": { "type": "array", "items": { "$ref": "#/$defs/point" }, "minItems": 3 },
+            "fill": { "$ref": "#/$defs/colour" }
+          }
+        },
+        {
+          "title": "img",
+          "required": ["t", "x", "y", "w", "h"],
+          "properties": {
+            "t": { "const": "img" },
+            "x": { "$ref": "#/$defs/mm" }, "y": { "$ref": "#/$defs/mm" },
+            "w": { "$ref": "#/$defs/mm" }, "h": { "$ref": "#/$defs/mm" }
+          }
+        },
+        {
+          "title": "text",
+          "required": ["t", "x", "y", "size", "runs"],
+          "properties": {
+            "t": { "const": "text" },
+            "x": { "$ref": "#/$defs/mm" }, "y": { "$ref": "#/$defs/mm" },
+            "size": { "type": "number", "exclusiveMinimum": 0, "description": "font size in points" },
+            "runs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["s", "f"],
+                "properties": { "s": { "type": "string" }, "f": { "enum": ["R", "B", "I", "BI"] } },
+                "additionalProperties": true
+              }
+            },
+            "maxX": { "$ref": "#/$defs/mm" }
+          }
+        }
+      ]
+    }
+  }
+}

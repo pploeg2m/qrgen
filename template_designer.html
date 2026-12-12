@@ -85,10 +85,10 @@
   <label class="chk"><input type="checkbox" id="stamps"> show what the script stamps</label>
   <button id="full" title="Preview alone on the whole screen (key F; Esc or F to leave)">Full screen</button>
   <span class="sp"></span>
-  <button id="saveCfg" title="Save all settings as JSON">Save settings</button>
-  <button id="loadCfg" title="Load settings from JSON">Load settings</button>
+  <button id="saveCfg" title="Save all settings as paper.json, the paper file (PAPER_FORMAT.md describes it)">Save settings</button>
+  <button id="loadCfg" title="Load settings from a paper.json, or from an older template_designer_settings.json">Load settings</button>
   <input type="file" id="cfgFile" accept="application/json,.json" hidden>
-  <button id="saveDir" title="Writes the two PDFs and template_designer_settings.json into one folder you choose: the paper folder scan2e2x takes (init-batch --paper)">Save paper to folder</button>
+  <button id="saveDir" title="Writes the two PDFs and paper.json into one folder you choose: the paper folder">Save paper to folder</button>
   <button class="pri" id="dlFront"></button>
   <button class="pri" id="dlBack"></button>
 </header>
@@ -175,7 +175,7 @@ const CLI_SPEC = [
   { k: 'cpdf', l: 'cpdf binary', d: '', meta: 1, help: 'sets the CPDF environment variable; empty = "cpdf" on PATH' },
   { h: 'Booklet' },
   { k: 'templates', l: 'templates', t: 'area', d: 'front.pdf\nback.pdf', pos: 1, help: 'one PDF per line, in order A, B, C … (no page numbers in them). Without --pattern: exactly two = FRONT BACK. Empty: the script draws front (A) and back (B) from the --paper file' },
-  { k: 'paper', f: '--paper', d: 'template_designer_settings.json', paper: 1, help: 'the settings file saved here (or its folder). Used only when no template PDF is named; save it again after every change to the page' },
+  { k: 'paper', f: '--paper', d: 'paper.json', paper: 1, help: 'the paper file saved here (or its folder). Used only when no template PDF is named; save it again after every change to the page' },
   { k: 'pattern', f: '--pattern', d: '', help: 'page sequence over template letters, e.g. ABBBBBBB. Empty = FRONT BACK × -x' },
   { k: 'students', f: '-s', long: '--students', t: 'int', d: '', help: 'number of students (optional when a Matrikel file is given)' },
   { k: 'replicate', f: '-x', long: '--replicate', t: 'int', d: '', help: 'sheet replications in FRONT/BACK mode (ignored with --pattern)' },
@@ -370,8 +370,8 @@ function buildOps(side) {
   return { ops: drawn, G };
 }
 
-/* The page as the scan pipeline needs it (scan2e2x reads this block from the
-   saved settings): per side the frame, where the answer area begins (below the
+/* The page as a scan pipeline needs it (the `layout` block of paper.json, see
+   PAPER_FORMAT.md): per side the frame, where the answer area begins (below the
    task bar's rule) and the centre of every tick circle. Millimetres from the
    page's top-left corner, computed by geometry() like the drawing itself.
    The "not graded" circle is the circle of task 0: a page ticked there is left
@@ -820,7 +820,20 @@ function onInput(e) {
   if (path === 'cli.templates') { const a = document.querySelector('[data-path="cli.templatesAuto"]'); if (a) a.checked = false; refresh(false); return; }
   refresh(rebuild && type === 'bool');
 }
-const SETTINGS_FILE = 'template_designer_settings.json';
+/* The saved file is the paper file, paper.json. PAPER_FORMAT.md describes it:
+   `format` and `format_version` name it, `layout` and `pages` are what other
+   programs read, the rest is this designer's own state. Raise PAPER_VERSION
+   only when a reader of the old version would read a new file wrongly. Until
+   December 2026 the file was saved as template_designer_settings.json and
+   carried no format name; such a file loads the same way. */
+const SETTINGS_FILE = 'paper.json', OLD_SETTINGS_FILE = 'template_designer_settings.json';
+const PAPER_FORMAT = 'qrgen-paper', PAPER_VERSION = 1;
+/* Settings from a file or from the browser's store, on top of the defaults. */
+function adopt(data) {
+  const s = deepMerge(defaults('Fv2'), data);
+  if (s.cli.paper === OLD_SETTINGS_FILE) s.cli.paper = SETTINGS_FILE;   // the command line names the file as it is saved now
+  return s;
+}
 /* The two pages as drawing steps, for assemble_PDF4exam.py --paper (paper_pdf.py):
    the very list the preview and the PDF downloads are made from, with the
    fonts and the logo it needs. The script lays out nothing itself. */
@@ -834,7 +847,9 @@ function pagesBlock() {
   }
   return out;
 }
-function settingsJson() { return JSON.stringify({ ...S, layout: layoutBlock(), pages: pagesBlock() }, null, 1); }
+function settingsJson() {
+  return JSON.stringify({ format: PAPER_FORMAT, format_version: PAPER_VERSION, ...S, layout: layoutBlock(), pages: pagesBlock() }, null, 1);
+}
 /* The whole paper in one go: both PDFs and the settings (with the layout
    block) into a folder the user picks - the folder scan2e2x takes as paper.
    Needs the browser's folder access (Chrome, Edge); elsewhere the three
@@ -882,7 +897,7 @@ function loadLogo(file) {
   rd.readAsDataURL(file);
 }
 
-try { const raw = localStorage.getItem(STORE_KEY); if (raw) S = deepMerge(defaults('Fv2'), JSON.parse(raw)); } catch (e) { S = defaults('Fv2'); }
+try { const raw = localStorage.getItem(STORE_KEY); if (raw) S = adopt(JSON.parse(raw)); } catch (e) { S = defaults('Fv2'); }
 
 document.addEventListener('input', onInput);
 document.addEventListener('click', e => {
@@ -911,7 +926,12 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   if (e.target.id === 'logoFile' && e.target.files[0]) loadLogo(e.target.files[0]);
   if (e.target.id === 'cfgFile' && e.target.files[0]) {
-    e.target.files[0].text().then(t => { S = deepMerge(defaults('Fv2'), JSON.parse(t)); refresh(true); }).catch(() => alert('Not a settings file.'));
+    e.target.files[0].text().then(t => {
+      const d = JSON.parse(t);
+      if (!d || typeof d !== 'object' || Array.isArray(d) || (d.format !== undefined && d.format !== PAPER_FORMAT)) throw new Error('not a paper file');
+      if (d.format_version > PAPER_VERSION && !confirm(`This file was saved by a newer designer (format version ${d.format_version}; this designer writes ${PAPER_VERSION}).\nSettings this designer does not know are left out. Load it anyway?`)) return;
+      S = adopt(d); refresh(true);
+    }).catch(() => alert(`Not a paper file of this designer (${SETTINGS_FILE}, or an older ${OLD_SETTINGS_FILE}).`));
     e.target.value = '';
   }
 });

@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Draw the two template pages from a settings file of the template designer.
+"""Draw the two template pages from the paper file of the template designer.
 
-template_designer.html saves, beside its own settings and the `layout` block
-for scan2e2x, a `pages` block: per side the finished list of drawing steps
-(lines, rectangles, circles, polygons, text, the logo), in millimetres from
-the page's top-left corner, text sizes in points. It is the list the designer
-draws its preview and its own PDF downloads from, so a page written here is
-the page the designer showed when the file was saved. Nothing is laid out
-here: change the paper in the designer and save again.
+template_designer.html saves the paper file, paper.json (PAPER_FORMAT.md
+describes it). Beside the designer's own settings and the `layout` block for
+scan pipelines it carries a `pages` block: per side the finished list of
+drawing steps (lines, rectangles, circles, polygons, text, the logo), in
+millimetres from the page's top-left corner, text sizes in points. It is the
+list the designer draws its preview and its own PDF downloads from, so a page
+written here is the page the designer showed when the file was saved. Nothing
+is laid out here: change the paper in the designer and save again.
 
-    python3 paper_pdf.py template_designer_settings.json outdir/
+    python3 paper_pdf.py paper.json outdir/
 
-writes the front and the back PDF under the file names the settings carry.
-assemble_PDF4exam.py --paper <settings> uses write_templates() the same way.
+writes the front and the back PDF under the file names the paper file carries.
+assemble_PDF4exam.py --paper <paper file> uses write_templates() the same way.
+
+A file saved before the format had a name (template_designer_settings.json,
+no `format` entry) is read the same way.
 """
 import base64
 import json
@@ -22,7 +26,10 @@ import re
 import sys
 
 MM = 72 / 25.4            # points per millimetre
-SETTINGS_FILE = "template_designer_settings.json"
+SETTINGS_FILE = "paper.json"
+OLD_SETTINGS_FILE = "template_designer_settings.json"     # the name until December 2026
+FORMAT = "qrgen-paper"
+FORMAT_VERSION = 1        # the newest format version this script reads
 # characters of Windows-1252 that the standard fonts carry outside Latin-1
 WIN = {"…": 0x85, "–": 0x96, "—": 0x97, "„": 0x84, "“": 0x93, "”": 0x94, "‘": 0x91,
        "’": 0x92, "‚": 0x82, "€": 0x80, "•": 0x95, "‹": 0x8B, "›": 0x9B}
@@ -132,7 +139,7 @@ def page_pdf(ops, page, fonts, logo_url, title):
         except Exception:
             info = None
         if not info:
-            raise PaperError("the page shows a logo, but the settings file carries no readable JPEG for it")
+            raise PaperError("the page shows a logo, but the paper file carries no readable JPEG for it")
     objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {_n(width * MM)} {_n(H)}] /Resources << /Font "
@@ -164,20 +171,45 @@ def page_pdf(ops, page, fonts, logo_url, title):
 
 
 def settings_path(path):
-    """--paper may name the settings file or the folder it lies in."""
-    return os.path.join(path, SETTINGS_FILE) if os.path.isdir(path) else path
+    """--paper may name the paper file or the folder it lies in. In a folder
+    paper.json is taken, else the file under its older name."""
+    if not os.path.isdir(path):
+        return path
+    old = os.path.join(path, OLD_SETTINGS_FILE)
+    new = os.path.join(path, SETTINGS_FILE)
+    return old if os.path.isfile(old) and not os.path.isfile(new) else new
 
 
-def load_pages(path):
+def load_paper(path):
+    """The paper file as a dict, after the checks PAPER_FORMAT.md asks of a
+    reader: the format name if the file carries one, and its version."""
     path = settings_path(path)
     if not os.path.isfile(path):
-        raise PaperError(f"settings file not found: {path}")
+        raise PaperError(f"paper file not found: {path}")
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except ValueError as e:
-        raise PaperError(f"{path} is not a settings file of the template designer ({e})")
-    pages = data.get("pages") if isinstance(data, dict) else None
+        raise PaperError(f"{path} is not a paper file of the template designer ({e})")
+    if not isinstance(data, dict):
+        raise PaperError(f"{path} is not a paper file of the template designer")
+    if "format" in data:                               # files saved before the format had a name carry none
+        if data["format"] != FORMAT:
+            raise PaperError(f"{path} is not a paper file of the template designer "
+                             f"(format {data['format']!r}, expected {FORMAT!r})")
+        version = data.get("format_version")
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise PaperError(f"{path} carries no usable format_version ({version!r})")
+        if version > FORMAT_VERSION:
+            raise PaperError(f"{path} has format version {version}, this script reads up to "
+                             f"{FORMAT_VERSION}: it is older than the designer that saved the file")
+    return data
+
+
+def load_pages(path):
+    data = load_paper(path)
+    path = settings_path(path)
+    pages = data.get("pages")
     if not isinstance(pages, dict) or "front" not in pages or "back" not in pages:
         raise PaperError(f"{path} has no `pages` block: it was saved by an older designer. "
                          "Load it in the current template_designer.html and save it again.")
@@ -185,7 +217,7 @@ def load_pages(path):
 
 
 def write_templates(path, outdir):
-    """Write the front and the back page of the settings file `path` into
+    """Write the front and the back page of the paper file `path` into
     `outdir`; returns the two PDF paths, front first (templates A and B)."""
     pages = load_pages(path)
     page = pages.get("page") or [210, 297]
@@ -195,7 +227,7 @@ def write_templates(path, outdir):
     for side in ("front", "back"):
         name = os.path.basename(str(pages[side].get("file") or side + ".pdf"))
         if not name.lower().endswith(".pdf"):
-            name += ".pdf"                              # cpdf ignores inputs without the extension
+            name += ".pdf"
         if out and os.path.basename(out[0]) == name:
             name = "back_" + name
         dest = os.path.join(outdir, name)
